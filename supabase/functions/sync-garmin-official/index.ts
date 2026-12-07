@@ -195,8 +195,8 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const SB = Deno.env.get("SUPABASE_URL")!, KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
   const H = { apikey: KEY, Authorization: "Bearer " + KEY };
-  const cr = await fetch(`${SB}/rest/v1/private_config?select=key,value&key=in.(owner_uid,cron_secret,garmin_personal_api_key)`, { headers: H });
-  const cfg: Record<string, string> = {}; for (const r of (await cr.json()) as Any[]) cfg[r.key] = r.value;
+  const cr = await fetch(`${SB}/rest/v1/private_config?select=key,value,updated_at&key=in.(owner_uid,cron_secret,garmin_personal_api_key,garmin_relay_token)`, { headers: H });
+  const cfg: Record<string, string> = {}, cfgAt: Record<string, string> = {}; for (const r of (await cr.json()) as Any[]) { cfg[r.key] = r.value; cfgAt[r.key] = r.updated_at; }
   if (!(await authorized(req, SB, KEY, cfg))) return json({ ok: false, error: "ikke logget ind" }, 401);
   const gkey = (cfg["garmin_personal_api_key"] || "").trim();
   if (!gkey) return json({ ok: false, error: "no_key", note: "Læg nøglen i private_config (key = garmin_personal_api_key)." });
@@ -211,11 +211,16 @@ Deno.serve(async (req) => {
 
   // token
   const tr = await fetch(GARMIN + TOKEN_PATH, { method: "POST", headers: { Accept: "*/*", Authorization: "ApiKey " + gkey } });
-  if (!tr.ok) {
+  let token = "";
+  if (tr.ok) token = (await tr.text()).trim();
+  else {
+    await tr.text();
     const expired = tr.status === 401 || tr.status === 403;
-    return json({ ok: false, error: "token", status: tr.status, note: expired ? "Garmin-nøglen er udløbet eller slettet – opret en ny og opdatér garmin_personal_api_key i private_config." : "Garmin svarede ikke som forventet." }, 502);
+    // Garmin afviser billet-udstedelse fra cloud-IP'er (forum CIQQA-4964): brug billetten Mac'en har hentet hjemmefra (gælder 24 t)
+    const relayAge = cfgAt["garmin_relay_token"] ? Date.now() - Date.parse(cfgAt["garmin_relay_token"]) : Infinity;
+    if (!expired && cfg["garmin_relay_token"] && relayAge < 23 * 3600e3) { token = cfg["garmin_relay_token"].trim(); report.token_via = "mac"; }
+    else return json({ ok: false, error: "token", status: tr.status, note: expired ? "Garmin-nøglen er udløbet eller slettet – opret en ny og opdatér garmin_personal_api_key i private_config." : (cfg["garmin_relay_token"] ? "Garmin afviser serveren, og Mac'ens billet er over et døgn gammel – tænd Mac'en." : "Garmin svarede ikke som forventet.") }, 502);
   }
-  const token = (await tr.text()).trim();
   const gget = async (path: string, accept = "application/json") => fetch(GARMIN + path, { headers: { Accept: accept, Authorization: "Bearer " + token } });
 
   const end = copenhagenToday(), start = addDays(end, -(days - 1));
@@ -239,9 +244,15 @@ Deno.serve(async (req) => {
   if (debug) { report.shapes = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, paths(v)])); return json(report); }
 
   async function upsert(table: string, pk: string, rows: Record<string, Any>[]) {
-    for (let i = 0; i < rows.length; i += 100) {
-      const r = await fetch(`${SB}/rest/v1/${table}?on_conflict=${pk}`, { method: "POST", headers: { ...H, "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(rows.slice(i, i + 100)) });
-      if (!r.ok) throw new Error(`${table}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+    // PostgREST kræver samme nøgler i alle rækker i én bulk-insert (PGRST102). Dagens række er ofte delvis
+    // (fx kun søvn tidligt om morgenen), så rækkerne sendes i grupper med identiske nøgler.
+    const groups: Record<string, Record<string, Any>[]> = {};
+    for (const row of rows) (groups[Object.keys(row).sort().join(",")] ||= []).push(row);
+    for (const g of Object.values(groups)) {
+      for (let i = 0; i < g.length; i += 100) {
+        const r = await fetch(`${SB}/rest/v1/${table}?on_conflict=${pk}`, { method: "POST", headers: { ...H, "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(g.slice(i, i + 100)) });
+        if (!r.ok) throw new Error(`${table}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+      }
     }
   }
   try {
