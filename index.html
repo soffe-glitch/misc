@@ -886,7 +886,7 @@ function weightChart(){
   // måneds-ticks (hver 3. md), år vist
   let xt="";let my=new Date(parseD(M[0].log_date).getFullYear(),parseD(M[0].log_date).getMonth(),1);
   while(my.getTime()<=t1){if(my.getTime()>=t0){const x=X(my.getTime());xt+=`<text x="${x.toFixed(1)}" y="${h-8}" text-anchor="middle" class="axis">${MONTHS[my.getMonth()]} ${String(my.getFullYear()).slice(2)}</text>`;}my=new Date(my.getFullYear(),my.getMonth()+3,1);}
-  // reference-linjer: realistisk (63,5) + mål (62)
+  // reference-linjer: realistisk (kur_basis_weight) + mål (goal_weight)
   const refs=(Math.abs(goal-real)<0.05?[[real,fmt(real,1),"var(--krop)"]]:[[real,fmt(real,1),"var(--krop)"],[goal,fmt(goal,1),"var(--muted)"]]).map(([v,lab,c])=>`<line x1="${mL}" x2="${w-mR}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="${c}" stroke-width="1.2" stroke-dasharray="5 4" opacity=".55"/><text x="${w-mR+5}" y="${(Y(v)+3).toFixed(1)}" class="axis" fill="${c}">${lab}</text>`).join("");
   // kurstart-markør
   const kx=X(parseD(s.kur_start_date).getTime());
